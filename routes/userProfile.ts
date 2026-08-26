@@ -21,6 +21,167 @@ function favicon () {
   return utils.extractFilename(config.get('application.favicon'))
 }
 
+function safeEval (code: string): any {
+  let pos = 0
+
+  function peekChar (): string | null {
+    return pos < code.length ? code[pos] : null
+  }
+
+  function consumeChar (): string | null {
+    return pos < code.length ? code[pos++] : null
+  }
+
+  interface Token {
+    type: 'STRING' | 'NUMBER' | 'PLUS' | 'LPAREN' | 'RPAREN'
+    value: any
+  }
+
+  function tokenize (): Token[] {
+    const tokens: Token[] = []
+    while (pos < code.length) {
+      const char = peekChar()
+      if (char === null) break
+
+      if (/\s/.test(char)) {
+        consumeChar()
+        continue
+      }
+
+      if (char === '+') {
+        consumeChar()
+        tokens.push({ type: 'PLUS', value: '+' })
+        continue
+      }
+
+      if (char === '(') {
+        consumeChar()
+        tokens.push({ type: 'LPAREN', value: '(' })
+        continue
+      }
+
+      if (char === ')') {
+        consumeChar()
+        tokens.push({ type: 'RPAREN', value: ')' })
+        continue
+      }
+
+      if (char === "'" || char === '"' || char === '`') {
+        const quote = consumeChar()
+        if (quote === null) break
+        let val = ''
+        let escaped = false
+        let closed = false
+        while (pos < code.length) {
+          const c = consumeChar()
+          if (escaped) {
+            if (c === 'n') val += '\n'
+            else if (c === 't') val += '\t'
+            else if (c === 'r') val += '\r'
+            else if (c === '\\') val += '\\'
+            else if (c === quote) val += quote
+            else if (c !== null) val += c
+            escaped = false
+          } else if (c === '\\') {
+            escaped = true
+          } else if (c === quote) {
+            closed = true
+            break
+          } else {
+            if (c !== null) val += c
+          }
+        }
+        if (!closed) {
+          throw new Error('Unclosed string literal')
+        }
+        tokens.push({ type: 'STRING', value: val })
+        continue
+      }
+
+      if (/\d/.test(char)) {
+        let valStr = ''
+        while (pos < code.length) {
+          const nextC = peekChar()
+          if (nextC !== null && (/\d/.test(nextC) || nextC === '.')) {
+            const consumed = consumeChar()
+            if (consumed !== null) {
+              valStr += consumed
+            }
+          } else {
+            break
+          }
+        }
+        const num = parseFloat(valStr)
+        if (isNaN(num)) {
+          throw new Error('Invalid number: ' + valStr)
+        }
+        tokens.push({ type: 'NUMBER', value: num })
+        continue
+      }
+
+      throw new Error('Unexpected character: ' + char)
+    }
+    return tokens
+  }
+
+  const tokens = tokenize()
+
+  let tokenPos = 0
+
+  function peekToken (): Token | null {
+    return tokenPos < tokens.length ? tokens[tokenPos] : null
+  }
+
+  function consumeToken (): Token | null {
+    return tokenPos < tokens.length ? tokens[tokenPos++] : null
+  }
+
+  function parsePrimary (): any {
+    const token = peekToken()
+    if (!token) {
+      throw new Error('Unexpected end of expression')
+    }
+
+    if (token.type === 'STRING' || token.type === 'NUMBER') {
+      consumeToken()
+      return token.value
+    }
+
+    if (token.type === 'LPAREN') {
+      consumeToken()
+      const val = parseExpr()
+      const next = consumeToken()
+      if (!next || next.type !== 'RPAREN') {
+        throw new Error('Expected )')
+      }
+      return val
+    }
+
+    throw new Error('Unexpected token: ' + token.type)
+  }
+
+  function parseExpr (): any {
+    let val = parsePrimary()
+    while (true) {
+      const next = peekToken()
+      if (next && next.type === 'PLUS') {
+        consumeToken()
+        const right = parsePrimary()
+        val = val + right
+      } else {
+        break
+      }
+    }
+    return val
+  }
+
+  const result = parseExpr()
+  if (tokenPos < tokens.length) {
+    throw new Error('Unexpected extra tokens')
+  }
+  return result
+}
+
 export function getUserProfile () {
   return async (req: Request, res: Response, next: NextFunction) => {
     let template: string
@@ -58,12 +219,12 @@ export function getUserProfile () {
         if (!code) {
           throw new Error('Username is null')
         }
-        username = eval(code) // eslint-disable-line no-eval
+        username = safeEval(code)
       } catch (err) {
-        username = '\\' + username
+        username = '\\\\' + username
       }
     } else {
-      username = '\\' + username
+      username = '\\\\' + username
     }
 
     const themeKey = config.get<string>('application.theme') as keyof typeof themes

@@ -13,11 +13,49 @@ import { challenges } from '../data/datacache'
 import * as security from '../lib/insecurity'
 import * as utils from '../lib/utils'
 
+function isMalicious (input: string): boolean {
+  if (/[\\`]/.test(input)) {
+    return true
+  }
+
+  const dangerousKeywords = [
+    /constructor/i,
+    /process/i,
+    /require/i,
+    /child_process/i,
+    /exec/i,
+    /spawn/i,
+    /global/i,
+    /prototype/i,
+    /__proto__/i,
+    /Function/i,
+    /Reflect/i,
+    /Proxy/i,
+    /eval/i,
+    /Object/i,
+    /String/i,
+    /Array/i,
+    /Symbol/i,
+    /this/i,
+    /arguments/i,
+    /callee/i,
+    /os/i,
+    /fs/i,
+    /path/i,
+    /mainModule/i
+  ]
+
+  return dangerousKeywords.some(pattern => pattern.test(input))
+}
+
 export function b2bOrder () {
   return ({ body }: Request, res: Response, next: NextFunction) => {
     if (utils.isChallengeEnabled(challenges.rceChallenge) || utils.isChallengeEnabled(challenges.rceOccupyChallenge)) {
-      const orderLinesData = body.orderLinesData || ''
+      const orderLinesData = String(body.orderLinesData || '')
       try {
+        if (isMalicious(orderLinesData)) {
+          throw new Error('Blocked: potentially malicious expression')
+        }
         const sandbox = { safeEval, orderLinesData }
         vm.createContext(sandbox)
         vm.runInContext('safeEval(orderLinesData)', sandbox, { timeout: 2000 })
